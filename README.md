@@ -13,7 +13,7 @@ Runs automatically 24/7 on GitHub Actions, requiring no local server or running 
 
 ## How It Works
 
-- **GitHub Actions Cron:** The workflow [`.github/workflows/watch.yml`](.github/workflows/watch.yml) runs every 10 minutes (`*/10 * * * *`). Since public repositories receive unlimited GitHub Actions minutes, it runs completely free.
+- **GitHub Actions Cron:** The workflow [`.github/workflows/watch.yml`](.github/workflows/watch.yml) runs on off-peak minutes (`7,22,37,52 * * * *`) to reduce GitHub scheduler congestion. Since public repositories receive unlimited GitHub Actions minutes, it runs completely free. For guaranteed 5–10 minute intervals without GitHub cron delays, see [Reliable 5–10 Minute Scheduling](#reliable-510-minute-scheduling-recommended) below.
 - **Public API:** [`watch.py`](watch.py) queries Cinema City's public JSON API (`/cz/data-api-service/v1/quickbook/10101/…`) without requiring any login or API keys.
 - **State Management:** Seen screenings are tracked in [`state/seen.json`](state/seen.json), which the workflow commits back to the repository after each run. Only new additions or cancellations trigger alerts.
 - **Delivery via GitHub Issues:** When new screenings appear, GitHub Actions creates an issue assigned directly to you, immediately firing email and phone push notifications via the GitHub Mobile app. The issue is closed immediately afterward to keep your open issues list clean.
@@ -127,3 +127,26 @@ Useful CLI options:
 - **Actions quota:** Public repositories have unlimited Actions minutes for free.
 - **60-day pause prevention:** GitHub automatically pauses scheduled workflows if a repository has no commits for 60 days. The workflow now automatically performs a small keepalive commit if the repository has been inactive for 30 days, keeping the schedule alive indefinitely.
 - **After the movie run:** Disable the workflow (**Actions → Disable workflow**) or update `FILM_PATTERN` to monitor another upcoming release.
+
+---
+
+## Reliable 5–10 Minute Scheduling (Recommended)
+
+GitHub Actions `on: schedule` crons are best-effort and frequently delayed or dropped by **hours** under load (especially high-frequency schedules like `*/10 * * * *`). By contrast, `workflow_dispatch` starts within seconds with zero cron delay.
+
+To get **guaranteed** checks every 5–10 minutes for free using [cron-job.org](https://cron-job.org):
+
+1. In GitHub, create a **Fine-grained Personal Access Token** (**Settings → Developer settings → Personal access tokens → Fine-grained tokens**):
+   - Repository access: **Only select repositories → `cinemacity-watchdog`**
+   - Permissions → Repository permissions → **Actions: Read and write**
+2. On [cron-job.org](https://cron-job.org), create a new cronjob:
+   - **URL:** `https://api.github.com/repos/<YOUR_USERNAME>/cinemacity-watchdog/actions/workflows/watch.yml/dispatches`
+   - **Schedule:** Every 5 or 10 minutes
+   - **Request method:** `POST`
+   - **Headers:**
+     - `Authorization: Bearer <YOUR_TOKEN>`
+     - `Accept: application/vnd.github+json`
+     - `Content-Type: application/json`
+     - `User-Agent: cron-job.org`
+   - **Request body:** `{"ref":"main"}`
+3. Save and enable — the workflow will now run reliably on time (`test_notification` defaults to `false`, so you will only be alerted when new screenings appear).

@@ -271,54 +271,144 @@ def title_for(new_events):
     return f"🎬 {film}{hall_str}: {n} {word} ({span})"
 
 
+NTFY_MAX_BYTES = 3800
+TELEGRAM_MAX_CHARS = 4000
+
+
+def _http_error_detail(exc):
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            if detail:
+                return f"{exc} — {detail}"
+        except Exception:
+            pass
+    return str(exc)
+
+
+def split_chunks(text, limit, measure=len):
+    """Splits text into chunks where measure(chunk) <= limit, preferring newline boundaries."""
+    if measure(text) <= limit:
+        return [text]
+
+    chunks = []
+    current = []
+    current_size = 0
+    sep_size = measure("\n")
+
+    def flush():
+        nonlocal current, current_size
+        if current:
+            chunks.append("\n".join(current).strip())
+            current = []
+            current_size = 0
+
+    for line in text.splitlines():
+        line_size = measure(line)
+        if line_size > limit:
+            flush()
+            part = []
+            part_size = 0
+            for ch in line:
+                ch_size = measure(ch)
+                if part and part_size + ch_size > limit:
+                    chunks.append("".join(part))
+                    part = [ch]
+                    part_size = ch_size
+                else:
+                    part.append(ch)
+                    part_size += ch_size
+            if part:
+                chunks.append("".join(part))
+            continue
+
+        added = line_size if not current else sep_size + line_size
+        if current and current_size + added > limit:
+            flush()
+            current.append(line)
+            current_size = line_size
+        else:
+            current.append(line)
+            current_size += added
+
+    flush()
+    return [c for c in chunks if c] or [text[:limit]]
+
+
 def send_ntfy(title, body):
-    topic = os.environ.get("NTFY_TOPIC")
+    topic = (os.environ.get("NTFY_TOPIC") or "").strip()
     if not topic:
+        print("NTFY_TOPIC not set, skipping ntfy notification.")
         return
-    try:
-        req = urllib.request.Request(
-            f"https://ntfy.sh/{topic}",
-            data=body.encode("utf-8"),
-            headers={
-                "Title": title.encode("utf-8"),
-                "Tags": "movie_camera,ticket",
-                "Priority": "high",
-                "User-Agent": UA,
-            },
-        )
-        with urllib.request.urlopen(req, timeout=10):
-            print(f"Push notification sent to ntfy.sh/{topic}")
-    except Exception as exc:
-        print(f"Failed to send ntfy notification: {exc}", file=sys.stderr)
+    topic = re.sub(r"^https?://ntfy\.sh/", "", topic).strip("/")
+
+    chunks = split_chunks(body, NTFY_MAX_BYTES, measure=lambda s: len(s.encode("utf-8")))
+    total = len(chunks)
+    for idx, chunk in enumerate(chunks, 1):
+        chunk_title = title if total == 1 else f"{title} ({idx}/{total})"
+        try:
+            payload = json.dumps({
+                "topic": topic,
+                "title": chunk_title,
+                "message": chunk,
+                "tags": ["movie_camera", "ticket"],
+                "priority": 4,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://ntfy.sh",
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": UA},
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                part = "" if total == 1 else f" ({idx}/{total})"
+                print(f"Push notification sent to ntfy.sh/{topic}{part}")
+        except Exception as exc:
+            print(f"Failed to send ntfy notification ({idx}/{total}): {_http_error_detail(exc)}", file=sys.stderr)
+        if idx < total:
+            time.sleep(0.5)
 
 
 def send_telegram(title, body):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    raw_chat_ids = os.environ.get("TELEGRAM_CHAT_ID")
+    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    raw_chat_ids = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not raw_chat_ids:
+        print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set, skipping Telegram notification.")
         return
     # Supports multiple chat IDs separated by commas, semicolons, or spaces
     chat_ids = [c.strip() for c in re.split(r"[,;\s]+", raw_chat_ids) if c.strip()]
     if not chat_ids:
         return
 
-    msg = f"*{title}*\n\n{body}"
+    # Reserve room for title + part suffix "(99/99)\n\n" within Telegram's 4096-char limit
+    max_body_chars = max(500, TELEGRAM_MAX_CHARS - len(title) - 20)
+    chunks = split_chunks(body, max_body_chars, measure=len)
+    total = len(chunks)
+
     for chat_id in chat_ids:
-        try:
-            payload = json.dumps({
-                "chat_id": chat_id,
-                "text": msg,
-                "disable_web_page_preview": False,
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                data=payload,
-                headers={"Content-Type": "application/json", "User-Agent": UA},
-            )
-            with urllib.request.urlopen(req, timeout=10):
-                print(f"Telegram notification sent to {chat_id}.")
-        except Exception as exc:
-            print(f"Failed to send Telegram notification to {chat_id}: {exc}", file=sys.stderr)
+        for idx, chunk in enumerate(chunks, 1):
+            header = title if total == 1 else f"{title} ({idx}/{total})"
+            msg = f"{header}\n\n{chunk}"
+            try:
+                payload = json.dumps({
+                    "chat_id": chat_id,
+                    "text": msg,
+                    "disable_web_page_preview": False,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    data=payload,
+                    headers={"Content-Type": "application/json", "User-Agent": UA},
+                )
+                with urllib.request.urlopen(req, timeout=10):
+                    part = "" if total == 1 else f" ({idx}/{total})"
+                    print(f"Telegram notification sent to {chat_id}{part}.")
+            except Exception as exc:
+                print(
+                    f"Failed to send Telegram notification to {chat_id} ({idx}/{total}): {_http_error_detail(exc)}",
+                    file=sys.stderr,
+                )
+            if idx < total:
+                time.sleep(0.3)
 
 
 def gh_output(**kwargs):

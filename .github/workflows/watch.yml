@@ -3,12 +3,14 @@ name: Cinema City watchdog
 # Checks Cinema City schedule and opens a GitHub issue when new Dune IMAX
 # screenings are scheduled (GitHub will send email and mobile push notifications).
 #
-# Runs every 10 minutes (6 times per hour). Public repositories have unlimited Actions minutes.
-# Extra runs cost nothing and break nothing — alerting is driven by changes
-# compared to state/seen.json.
+# Runs every 15 minutes on off-peak minutes (:07, :22, :37, :52) to avoid the
+# :00/:10/:20/:30 thundering herd where GitHub Actions drops scheduled runs.
+# Public repositories have unlimited Actions minutes.
+# For guaranteed exact 5-10 min intervals with zero GitHub cron delay, trigger
+# workflow_dispatch from a free external scheduler like cron-job.org (see README).
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       force_report:
@@ -18,7 +20,7 @@ on:
       test_notification:
         description: "Send initial/startup test notification to verify Telegram and NTFY"
         type: boolean
-        default: true
+        default: false
 
 # State is committed back to the repo — prevent concurrent runs from overwriting commits.
 concurrency:
